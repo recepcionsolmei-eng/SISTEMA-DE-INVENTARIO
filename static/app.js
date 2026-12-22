@@ -827,9 +827,9 @@ function kpiDelta(series, cur, betterUp) {
   const s = series || [], i = s.findIndex((v) => v !== null && v !== undefined);
   if (i < 0 || s.length - 1 - i < 7) return `<span class="kd none">Sin historial previo</span>`;
   const base = s[i], days = s.length - 1 - i;
-  if (!base) return cur ? `<span class="kd none">Nuevo en ${days} días</span>` : `<span class="kd none">Sin cambio · ${days} días</span>`;
+  if (!base) return cur ? `<span class="kd flat">Nuevo · ${days} días</span>` : `<span class="kd flat">Sin cambio</span>`;
   const pct = ((cur - base) / Math.abs(base)) * 100;
-  if (Math.abs(pct) < 0.05) return `<span class="kd none">Sin cambio · ${days} días</span>`;
+  if (Math.abs(pct) < 0.05) return `<span class="kd flat" title="Comparado con hace ${days} días">Sin cambio</span>`;
   const good = pct > 0 === betterUp;
   return `<span class="kd ${good ? "up" : "down"}" title="Comparado con hace ${days} días">${pct > 0 ? "↑" : "↓"} ${pct > 0 ? "+" : ""}${nf.format(Math.round(pct * 10) / 10)}%</span>`;
 }
