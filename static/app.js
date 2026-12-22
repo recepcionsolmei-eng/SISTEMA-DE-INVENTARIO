@@ -633,7 +633,7 @@ function renderShell() {
   if (lsGet("sb_min") === "1") document.body.classList.add("sb-min");
   $("#root").innerHTML = `<div class="app">
     <aside class="sidebar" id="sidebar" aria-label="Navegación principal">
-      <a class="sb-brand" href="#/inicio" aria-label="Inicio"><img src="/static/logo-marca.png" alt="Solmei"></a>
+      <a class="sb-brand" href="#/inicio" aria-label="Inicio"><img src="/static/logo-oscuro.png" alt="Solmei"></a>
       <nav class="sb-nav" id="sbnav">${sidebarHTML()}</nav>
       <div class="sb-foot" aria-hidden="true"><span class="sb-tag">We'll make it happen</span><span class="sb-stripes"></span></div>
     </aside>
