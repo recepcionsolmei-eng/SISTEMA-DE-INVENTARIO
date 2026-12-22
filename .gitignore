@@ -1,0 +1,19 @@
+# Entorno de Python (se recrea con iniciar.bat)
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Datos reales de la operación: base de datos, fotos, llave de sesiones y contraseñas.
+# NUNCA se suben a GitHub. Respáldalos aparte (ver LEEME.md).
+data/*
+!data/.gitkeep
+
+# Configuración local de Claude Code
+.claude/settings.local.json
+.venv-*/
+
+# Respaldos locales y archivos de trabajo (se quedan en la carpeta de la oficina)
+respaldos_codigo/
+Claude outputs/
+*.respaldo
