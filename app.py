@@ -3071,6 +3071,77 @@ def create_app(db_file=None):
         c.commit()
         return jsonify({"ok": True}), 201
 
+    # ------------------------------------------------------------ lectura de cotizaciones (PDF o foto)
+    QUOTE_DIR = os.path.join(db.DATA_DIR, "cotizaciones")
+
+    @app.post("/api/quotes/read")
+    @login_required(PURCHASE_ROLES)
+    def quote_read():
+        """Lee una cotización y propone proveedor, materiales, cantidades y precios. No guarda nada en la base."""
+        import cotizador
+        f = request.files.get("file")
+        if not f or not f.filename:
+            raise ApiError("Elige el archivo de la cotización (PDF o foto).")
+        data = f.read()
+        ext = os.path.splitext(f.filename)[1].lower()
+        if ext not in (".pdf", ".jpg", ".jpeg", ".png", ".webp") and data[:4] != b"%PDF":
+            raise ApiError("Formato no válido: usa PDF, JPG o PNG.")
+        c = conn()
+        mats = rows(c.execute("SELECT id, code, description, part_number, unit FROM materials WHERE active=1"))
+        sups = rows(c.execute("SELECT id, name, legal_name, rfc FROM suppliers WHERE active=1"))
+        try:
+            res = cotizador.read_quote(data, f.filename, mats, sups)
+        except cotizador.LecturaError as e:
+            raise ApiError(str(e))
+        except Exception as e:  # archivo dañado o protegido
+            raise ApiError(f"No se pudo leer el archivo: {e}")
+        os.makedirs(QUOTE_DIR, exist_ok=True)
+        name = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6] + (ext if ext else ".pdf")
+        with open(os.path.join(QUOTE_DIR, name), "wb") as out:
+            out.write(data)
+        res["file"] = name
+        res["filename"] = f.filename
+        log("leer_cotizacion", "cotizacion", None, f"{f.filename} · {len(res['lines'])} partidas · {res['method']}")
+        c.commit()
+        return jsonify(res)
+
+    @app.get("/api/quotes/file/<name>")
+    @login_required(COST_ROLES | PURCHASE_ROLES)
+    def quote_file(name):
+        if not re.fullmatch(r"[\w.-]+", name):
+            raise ApiError("Archivo no válido.", 404)
+        return send_from_directory(QUOTE_DIR, name)
+
+    @app.post("/api/quotes/batch")
+    @login_required(PURCHASE_ROLES)
+    def quote_batch():
+        """Guarda las partidas revisadas de una cotización leída: una cotización por material."""
+        d = body()
+        c = conn()
+        if not c.execute("SELECT 1 FROM suppliers WHERE id=?", (d.get("supplier_id"),)).fetchone():
+            raise ApiError("Selecciona el proveedor.")
+        lines = d.get("lines") or []
+        if not lines:
+            raise ApiError("No hay partidas para guardar.")
+        f = d.get("file")
+        if f and not re.fullmatch(r"[\w.-]+", f):
+            f = None
+        try:
+            for i, ln in enumerate(lines, 1):
+                if not c.execute("SELECT 1 FROM materials WHERE id=?", (ln.get("material_id"),)).fetchone():
+                    raise ApiError(f"Partida {i}: elige el material del catálogo.")
+                price = num(ln.get("unit_price"), f"Precio de la partida {i}")
+                c.execute("INSERT INTO quotes(material_id, supplier_id, unit_price, delivery_days, quote_date, notes, created_by, file, ref) "
+                          "VALUES (?,?,?,?,?,?,?,?,?)", (ln["material_id"], d["supplier_id"], price, d.get("delivery_days") or None,
+                                                         d.get("quote_date") or date.today().isoformat(),
+                                                         (ln.get("text") or "")[:300] or None, current_user()["id"], f, (d.get("ref") or "")[:40] or None))
+        except Exception:
+            c.rollback()
+            raise
+        log("cotizacion_leida", "cotizacion", None, f"{len(lines)} partidas · {d.get('ref') or ''}")
+        c.commit()
+        return jsonify({"ok": True, "saved": len(lines)}), 201
+
     @app.get("/api/materials/<int:mid>/price-history")
     @login_required(COST_ROLES)
     def price_history(mid):

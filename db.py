@@ -905,8 +905,15 @@ def _m13(conn):
                  "ON CONFLICT(role, perm) DO UPDATE SET allowed=1")
 
 
+@migration(14, "Cotizaciones leídas de PDF o foto: archivo original y folio del proveedor")
+def _m14(conn):
+    add_column(conn, "quotes", "file", "TEXT")
+    add_column(conn, "quotes", "ref", "TEXT")
+
+
 # Permisos configurables. El administrador siempre los tiene todos (no puede quedarse sin acceso).
 # Los «mod_*» deciden qué módulos ve cada quien; además cada módulo sigue pidiendo su perfil o permiso de trabajo.
+
 MODULES = {
     "mod_tablero": "Módulo · Tablero", "mod_materiales": "Módulo · Materiales", "mod_solicitudes": "Módulo · Solicitudes",
     "mod_almacen": "Módulo · Almacén", "mod_herramientas": "Módulo · Herramientas", "mod_compras": "Módulo · Compras",

@@ -1759,3 +1759,84 @@ def test_tendencia_de_indicadores(env):
     assert t["out"][-1] == d["stock_summary"]["out_of_stock"]
     assert abs(t["value"][-1] - d["inventory_value"]) < 0.05
     assert env["client"]("colab1").get("/api/dashboard/trend").json["value"] is None
+
+
+def _pdf_simple(lineas):
+    """PDF mínimo con texto (sin dependencias) para probar la lectura de cotizaciones."""
+    ops = ["BT /F1 11 Tf"]
+    y = 740
+    for ln in lineas:
+        x = 40
+        for celda, ancho in ln:
+            txt = celda.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+            ops.append(f"1 0 0 1 {x} {y} Tm ({txt}) Tj")
+            x += ancho
+        y -= 22
+    ops.append("ET")
+    stream = "\n".join(ops).encode("latin-1")
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+            b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"]
+    out, offs = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += f"{i} 0 obj\n".encode() + o + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode() + b"".join(f"{o:010d} 00000 n \n".encode() for o in offs)
+    out += f"trailer << /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode()
+    return out
+
+
+def test_leer_cotizacion_pdf_propone_y_se_guarda(env):
+    pytest.importorskip("pdfplumber")
+    comp = env["client"]("compras1")
+    sup = env["sql"]("SELECT id, name FROM suppliers ORDER BY id LIMIT 1")[0]
+    mats = env["sql"]("SELECT id, code, description, unit FROM materials WHERE active=1 ORDER BY id LIMIT 2")
+    W = [(60, 0), (50, 0)]
+    filas = [[(sup["name"].upper(), 500)], [("Cotizacion No. Q-77", 300)],
+             [("Cant.", 50), ("Unid.", 50), ("Descripcion", 280), ("P. Unit.", 80), ("Importe", 80)],
+             [("10", 50), ("PZA", 50), (mats[0]["description"], 280), ("$12.50", 80), ("$125.00", 80)],
+             [("3", 50), ("PZA", 50), (mats[1]["description"], 280), ("$1,000.00", 80), ("$3,000.00", 80)],
+             [("Total", 380), ("$3,625.00", 80)]]
+    pdf = _pdf_simple(filas)
+    r = comp.post("/api/quotes/read", data={"file": (io.BytesIO(pdf), "cotizacion.pdf")}, content_type="multipart/form-data")
+    assert r.status_code == 200, r.json
+    d = r.json
+    assert d["method"] == "pdf" and d["supplier"] and d["supplier"]["id"] == sup["id"] and d["folio"] == "Q-77"
+    assert len(d["lines"]) == 2
+    l0, l1 = d["lines"]
+    assert l0["qty"] == 10 and l0["unit_price"] == 12.5 and l0["material_id"] == mats[0]["id"] and l0["check"] == "ok"
+    assert l1["qty"] == 3 and l1["unit_price"] == 1000 and l1["material_id"] == mats[1]["id"]
+    assert comp.get(f"/api/quotes/file/{d['file']}").status_code == 200
+    # la persona corrige el precio antes de guardar
+    s = comp.post("/api/quotes/batch", json={"supplier_id": sup["id"], "ref": d["folio"], "file": d["file"],
+                                              "lines": [{"material_id": l0["material_id"], "unit_price": 12.0, "qty": 10, "text": l0["text"]},
+                                                        {"material_id": l1["material_id"], "unit_price": 1000, "qty": 3}]})
+    assert s.status_code == 201 and s.json["saved"] == 2
+    q = env["sql"]("SELECT unit_price, file, ref FROM quotes WHERE material_id=? ORDER BY id DESC LIMIT 1", (mats[0]["id"],))[0]
+    assert q["unit_price"] == 12.0 and q["file"] == d["file"] and q["ref"] == "Q-77"
+    # sin material no se guarda nada
+    assert comp.post("/api/quotes/batch", json={"supplier_id": sup["id"], "lines": [{"material_id": None, "unit_price": 1}]}).status_code == 400
+    # colaborador y almacén no pueden leer cotizaciones
+    assert env["client"]("colab1").post("/api/quotes/read", data={"file": (io.BytesIO(pdf), "c.pdf")}, content_type="multipart/form-data").status_code == 403
+
+
+def test_leer_cotizacion_foto(env):
+    pytest.importorskip("rapidocr_onnxruntime")
+    from PIL import Image, ImageDraw, ImageFont
+    comp = env["client"]("compras1")
+    m = env["sql"]("SELECT id, description FROM materials WHERE active=1 ORDER BY id LIMIT 1")[0]
+    img = Image.new("RGB", (1400, 400), "white")
+    dr = ImageDraw.Draw(img)
+    try:
+        f = ImageFont.truetype("DejaVuSans.ttf", 28)
+    except OSError:
+        f = ImageFont.load_default(size=28)
+    for x, t in ((40, "25"), (140, "PZA"), (280, m["description"].upper()), (1000, "$40.00"), (1200, "$1,000.00")):
+        dr.text((x, 180), t, font=f, fill="black")
+    buf = io.BytesIO(); img.save(buf, format="JPEG", quality=90)
+    r = comp.post("/api/quotes/read", data={"file": (io.BytesIO(buf.getvalue()), "foto.jpg")}, content_type="multipart/form-data")
+    assert r.status_code == 200, r.json
+    ln = r.json["lines"]
+    assert ln and ln[0]["unit_price"] == 40 and ln[0]["material_id"] == m["id"]

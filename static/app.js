@@ -70,7 +70,7 @@ const I = {
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   dash: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
 };
-const APP_VERSION = "2.0.0";
+const APP_VERSION = "2.1.0";
 
 // Ilustraciones a color del menú principal (64×64). Las clases internas (needle, gear, wheel…) se animan desde styles.css.
 const ART = {
@@ -1852,7 +1852,7 @@ route(/^\/compras$/, async (main, _m, p) => {
 
 route(/^\/compras\/nueva$/, async (main, _m, p) => {
   if (!can.buy()) { main.innerHTML = `<div class="alert bad">Tu perfil no puede crear órdenes de compra.</div>`; return; }
-  main.innerHTML = head("Nueva orden de compra", "", "", `<a href="#/compras">Compras</a> / Nueva`) + `<form class="card" id="pf" novalidate><div class="form-grid">
+  main.innerHTML = head("Nueva orden de compra", "", `<button class="btn" id="readq">${icon("scan")}Cargar desde cotización (PDF o foto)</button>`, `<a href="#/compras">Compras</a> / Nueva`) + `<form class="card" id="pf" novalidate><div class="form-grid">
     <div class="field"><label for="p_sup">Proveedor *</label><select id="p_sup" data-sup>${opts(S.meta.suppliers || [], p.supplier, { blank: "Selecciona…" })}</select></div>
     <div class="field"><label for="p_proj">Proyecto o centro de costos</label><select id="p_proj">${opts(S.meta.projects, "", { blank: "Sin proyecto", label: (x) => `${x.code} · ${x.name}` })}</select></div>
     <div class="field"><label for="p_date">Fecha estimada de entrega</label><input id="p_date" type="date"></div>
@@ -1889,6 +1889,7 @@ route(/^\/compras\/nueva$/, async (main, _m, p) => {
   } else addLine();
   total();
   $("#addl").onclick = () => addLine();
+  $("#readq").onclick = async () => { const r = await quoteReader({ supplier: $("#p_sup").value }); if (r?.po) location.hash = `#/compras/${r.po}`; };
   $("#pf").onsubmit = (e) => { e.preventDefault(); run($('button[type="submit"]', e.target), async () => {
     const ls = lines.filter((l) => l.material);
     if (!$("#p_sup").value) throw new Error("Selecciona el proveedor.");
@@ -1974,18 +1975,109 @@ route(/^\/compras\/proveedores\/(\d+)$/, async (main, [id]) => {
   if ($("#ed")) $("#ed").onclick = () => supplierForm(s_);
 });
 
+// Leer una cotización en PDF o foto: propone proveedor, materiales, cantidades y precios para revisarlos antes de guardar.
+async function quoteReader({ supplier } = {}) {
+  let res = null;
+  const METHOD = { pdf: "PDF con texto", ocr: "Foto o escaneo (lectura de imagen)" };
+  const rowHTML = (l, i) => `<tr data-r="${i}">
+      <td class="small muted" style="max-width:190px;word-break:break-word">${esc(l.text || "")}</td>
+      <td style="min-width:260px"><div class="qr-mat"></div>${(l.candidates || []).length > 1 ? `<div class="small muted mt">Otras opciones: ${l.candidates.slice(1).map((c, k) => `<a href="#" data-c="${k + 1}">${esc(c.label)}</a>`).join(" · ")}</div>` : ""}</td>
+      <td><input class="qr-q" type="number" min="0" step="any" value="${l.qty ?? ""}" style="width:90px" aria-label="Cantidad"></td>
+      <td class="small">${esc(l.unit || "")}</td>
+      <td><input class="qr-p" type="number" min="0" step="any" value="${l.unit_price ?? ""}" style="width:110px" aria-label="Precio unitario"></td>
+      <td class="num qr-a"></td>
+      <td><span class="badge ${l.check === "ok" ? "ok" : "warn"} qr-s">${l.check === "ok" ? "Correcto" : "Revisar"}</span></td>
+      <td><button type="button" class="icon-btn qr-x" aria-label="Quitar partida">${icon("x")}</button></td></tr>`;
+  const r = await modal({
+    title: "Leer cotización", wide: true,
+    body: `<div id="qr1"><p class="muted">Sube la cotización del proveedor en PDF o tómale una foto. El sistema propone el proveedor, los materiales, las cantidades y los precios; tú los revisas y corriges antes de guardar.</p>
+      <div class="row mt"><input id="qr_f" type="file" accept=".pdf,image/*" capture="environment"><button type="button" class="btn primary" id="qr_go">${icon("search")}Leer archivo</button></div>
+      <p class="small muted mt">Para fotos: de frente, con buena luz y sin sombras. Nada se guarda hasta que confirmes.</p></div><div id="qr2" hidden></div>`,
+    actions: [{ label: "Cancelar" },
+      { label: "Guardar cotización", cls: "", run: (ov) => save(ov, false) },
+      { label: "Guardar y crear orden de compra", cls: "primary", run: (ov) => save(ov, true) }],
+    onOpen: (ov) => {
+      $(".modal", ov).style.width = "min(1240px, 100%)";
+      $$("footer .btn", ov).slice(1).forEach((b) => (b.hidden = true));
+      $("#qr_go", ov).onclick = () => run($("#qr_go", ov), async () => {
+        const f = $("#qr_f", ov).files[0]; if (!f) throw new Error("Elige el archivo de la cotización.");
+        $("#qr_go", ov).textContent = "Leyendo…";
+        const fd = new FormData(); fd.append("file", f);
+        try { res = await api("/api/quotes/read", { method: "POST", body: fd }); } finally { $("#qr_go", ov).innerHTML = `${icon("search")}Leer archivo`; }
+        draw(ov);
+      });
+    },
+  });
+  function draw(ov) {
+    const sup = res.supplier?.id || supplier || "";
+    $("#qr1", ov).hidden = true; const box = $("#qr2", ov); box.hidden = false;
+    const nRev = res.lines.filter((l) => l.check !== "ok" || !l.material_id).length;
+    box.innerHTML = `<div class="alert ${nRev ? "warn" : "ok"}">${res.lines.length ? `Se leyeron <b>${res.lines.length}</b> partidas (${esc(METHOD[res.method] || res.method)}). ${nRev ? `<b>${nRev}</b> necesitan revisión: confirma el material, la cantidad y el precio.` : "Revisa que todo coincida con el documento."}` : "No se reconocieron partidas. Puedes intentarlo con otra foto o registrarla a mano."}
+        <a href="/api/quotes/file/${encodeURIComponent(res.file)}" target="_blank" rel="noopener">Ver archivo</a></div>
+      <div class="form-grid mt"><div class="field"><label for="qr_s">Proveedor *</label><select id="qr_s" data-sup>${opts(S.meta.suppliers || [], sup, { blank: "Selecciona…" })}</select>${res.supplier ? "" : `<span class="hint">No se reconoció el proveedor: elígelo.</span>`}</div>
+        <div class="field"><label for="qr_ref">Folio de la cotización</label><input id="qr_ref" type="text" value="${esc(res.folio || "")}"></div>
+        <div class="field"><label for="qr_d">Días de entrega</label><input id="qr_d" type="number" min="0"></div>
+        <div class="field"><label for="qr_fe">Fecha</label><input id="qr_fe" type="date" value="${today()}"></div></div>
+      <div class="table-wrap mt"><table><thead><tr><th>Texto leído</th><th>Material del catálogo *</th><th>Cantidad</th><th>Unidad</th><th>Precio unitario</th><th class="num">Importe</th><th>Estado</th><th></th></tr></thead>
+        <tbody>${res.lines.map(rowHTML).join("")}</tbody></table></div>
+      <p class="mt"><b>Suma de partidas: <span id="qr_sum"></span></b>${res.total ? ` · <span class="muted">Total del documento: ${money(res.total)} (puede incluir IVA)</span>` : ""}</p>`;
+    $$("footer .btn", ov).forEach((b) => (b.hidden = false));
+    $$("tbody tr", box).forEach((tr) => {
+      const l = res.lines[+tr.dataset.r];
+      const inp = materialPicker($(".qr-mat", tr), { onPick: (m) => { l.material_id = m.id; l.unit = l.unit || m.unit; mark(tr, l); } });
+      if (l.material_label) inp.value = l.material_label;
+      $$("[data-c]", tr).forEach((a) => (a.onclick = (e) => { e.preventDefault(); const c = l.candidates[+a.dataset.c]; l.material_id = c.id; inp.value = c.label; l.touched = true; mark(tr, l); }));
+      inp.addEventListener("input", () => { l.material_id = null; mark(tr, l); });
+      $(".qr-q", tr).oninput = $(".qr-p", tr).oninput = () => { l.touched = true; mark(tr, l); };
+      $(".qr-x", tr).onclick = () => { l.removed = true; tr.remove(); total(); };
+      mark(tr, l);
+    });
+  }
+  function mark(tr, l) {
+    const q = +$(".qr-q", tr).value, p = +$(".qr-p", tr).value;
+    $(".qr-a", tr).textContent = q && p ? money(q * p) : "—";
+    const ok = l.material_id && q > 0 && p >= 0 && $(".qr-p", tr).value !== "" && (l.check === "ok" || l.touched);
+    const b = $(".qr-s", tr); b.className = `badge ${ok ? "ok" : "warn"} qr-s`; b.textContent = ok ? "Correcto" : l.material_id ? "Revisar" : "Elige material";
+    total();
+  }
+  function total() { const t = $("#qr_sum"); if (t) t.textContent = money($$("#qr2 tbody tr").reduce((a, tr) => a + (+$(".qr-q", tr).value || 0) * (+$(".qr-p", tr).value || 0), 0)); }
+  async function save(ov, po) {
+    if (!res) throw new Error("Primero lee el archivo.");
+    const sup = $("#qr_s", ov).value; if (!sup) throw new Error("Selecciona el proveedor.");
+    const lines = [];
+    $$("#qr2 tbody tr", ov).forEach((tr, i) => {
+      const l = res.lines[+tr.dataset.r], q = +$(".qr-q", tr).value, p = $(".qr-p", tr).value;
+      if (!l.material_id) throw new Error(`Partida ${i + 1}: elige el material del catálogo o quítala.`);
+      if (p === "" || +p < 0) throw new Error(`Partida ${i + 1}: escribe el precio unitario.`);
+      if (po && !(q > 0)) throw new Error(`Partida ${i + 1}: escribe la cantidad.`);
+      lines.push({ material_id: l.material_id, qty: q, unit_price: +p, text: l.text });
+    });
+    if (!lines.length) throw new Error("No hay partidas para guardar.");
+    const ref = $("#qr_ref", ov).value.trim();
+    if (po && !(await confirmBox("Crear orden de compra", `Se guardará la cotización y se creará una orden de compra con ${lines.length} partida(s) por ${money(lines.reduce((a, l) => a + l.qty * l.unit_price, 0))} antes de impuestos.`, "Crear orden"))) return false;
+    await post("/api/quotes/batch", { supplier_id: sup, ref, file: res.file, delivery_days: $("#qr_d", ov).value || null, quote_date: $("#qr_fe", ov).value, lines });
+    if (!po) { toast(`Cotización guardada: ${lines.length} partida(s).`, "ok"); return { saved: true }; }
+    const o = await post("/api/purchase-orders", { supplier_id: sup, notes: `Creada desde la cotización ${ref || res.filename}.`, lines: lines.map(({ material_id, qty, unit_price }) => ({ material_id, qty, unit_price })) });
+    toast(`Orden ${o.folio} creada desde la cotización.`, "ok");
+    return { po: o.id };
+  }
+  return r;
+}
+
 route(/^\/compras\/cotizaciones$/, async (main) => {
   const data = await api("/api/quotes");
   const groups = {};
   data.forEach((q) => (groups[q.code] ||= { code: q.code, description: q.description, unit: q.unit, material_id: q.material_id, items: [] }).items.push(q));
-  main.innerHTML = head("Compras", "Comparativo de cotizaciones por material. El precio más bajo aparece primero.", can.buy() ? `<button class="btn primary" id="new">${icon("plus")}Registrar cotización</button>` : "") +
+  main.innerHTML = head("Compras", "Comparativo de cotizaciones por material. El precio más bajo aparece primero.", can.buy() ? `<button class="btn" id="readq">${icon("scan")}Leer cotización (PDF o foto)</button><button class="btn primary" id="new">${icon("plus")}Registrar cotización</button>` : "") +
     tabs(buyTabs(), "#/compras/cotizaciones") +
     (Object.values(groups).length ? `<div class="grid g2">${Object.values(groups).map((g) => {
       const best = g.items[0].unit_price;
       return `<div class="card"><h3><a href="#/catalogo/${g.material_id}">${esc(g.code)}</a> · ${esc(g.description)}</h3>${table([{ label: "Proveedor", key: "supplier" },
         { label: "Precio", num: true, html: (x) => `${money(x.unit_price)} ${x.unit_price === best ? '<span class="badge ok">Mejor</span>' : `<span class="small muted">+${nf.format(((x.unit_price - best) / best) * 100)}%</span>`}` },
-        { label: "Entrega", get: (x) => (x.delivery_days ? x.delivery_days + " días" : "—") }, { label: "Fecha", get: (x) => d10(x.quote_date) }], g.items)}</div>`;
+        { label: "Entrega", get: (x) => (x.delivery_days ? x.delivery_days + " días" : "—") }, { label: "Fecha", get: (x) => d10(x.quote_date) },
+        { label: "Documento", html: (x) => (x.file ? `<a href="/api/quotes/file/${encodeURIComponent(x.file)}" target="_blank" rel="noopener">${esc(x.ref || "Ver archivo")}</a>` : esc(x.ref || "—")) }], g.items)}</div>`;
     }).join("")}</div>` : emptyState("Sin cotizaciones registradas."));
+  if ($("#readq")) $("#readq").onclick = async () => { const r = await quoteReader(); if (r?.po) location.hash = `#/compras/${r.po}`; else if (r) router(); };
   if ($("#new")) $("#new").onclick = async () => {
     let mat = null;
     const r = await modal({ title: "Registrar cotización", body: `<div class="form-grid"><div class="field full"><label>Material *</label><div id="qm"></div></div>

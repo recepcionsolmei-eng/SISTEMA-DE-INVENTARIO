@@ -48,7 +48,7 @@ Python **no está instalado** en esta PC (solo el alias de Microsoft Store). Hay
 
 - Agrega o ajusta una prueba en `tests/test_criterios.py` por cada comportamiento nuevo y corre toda la suite.
 - Los cambios de esquema van como migración nueva en `db.py` (`@migration(version, "descripción")`). `run_migrations` respalda la base en `data/respaldos/` antes de aplicar, corre cada migración en su propia transacción y registra la versión en `schema_version`. Usa `add_column` (idempotente) o `rebuild_table` (conserva filas e índices). Nunca borres datos en una migración.
-- Versión actual del esquema: 12 (v6 solicitudes con apartados, v7 herramientas, v8 gastos, proyectos, presupuestos y adjuntos).
+- Versión actual del esquema: 14 (v13 datos pendientes de validación, gastos históricos y avisos de Compras; v14 archivo y folio en cotizaciones).
 
 ## Módulos agregados (ampliación integral, diciembre 2026)
 
@@ -65,3 +65,4 @@ Python **no está instalado** en esta PC (solo el alias de Microsoft Store). Hay
 - Conciliación CONTPAQi: unidad «(N)» se propone como no inventariable (editable en la ficha y filtro «Control de existencias»); existencia negativa en CONTPAQi queda en 0 (`negativo_a_cero`) hasta el conteo físico.
 - Documentos de gastos y proyectos (`attachments`): tipo (`DOC_TYPES`), varios por gasto y en cualquier momento; «Quitar» solo los oculta (`active=0`). Gastos guardan folio de cotización, factura y pago (`quote_ref`, `invoice_ref`, `payment_ref`).
 - Los importadores de gastos y proyectos (`read_table_flex`) aceptan el Excel «COP Control de Gastos» de Solmei guardado como .xlsx: encabezados propios, Aprobado/Pagado y fechas «Febrero 2025». No se ha importado ningún historial: la usuaria pidió no copiarlo por ahora.
+- Lector de cotizaciones (`cotizador.py`): `POST /api/quotes/read` lee PDF con texto (pdfplumber), PDF escaneado (pypdfium2 + OCR) o foto (RapidOCR, sin internet) y propone proveedor, folio, materiales (difflib contra el catálogo), cantidades y precios; no guarda nada. La usuaria revisa y corrige en la ventana «Leer cotización» (Compras › Cotizaciones y Nueva orden de compra) y `POST /api/quotes/batch` guarda las partidas; opcionalmente crea la OC. El archivo original queda en `data/cotizaciones/`. Las librerías se importan solo al leer, así que la app arranca aunque falten. `iniciar.bat` reinstala componentes cuando cambia `requirements.txt`.

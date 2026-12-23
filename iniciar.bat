@@ -16,6 +16,14 @@ if not exist "%VENV%\Scripts\python.exe" (
   python -m venv "%VENV%"
   "%VENV%\Scripts\python.exe" -m pip install --upgrade pip
   "%VENV%\Scripts\python.exe" -m pip install -r requirements.txt
+  copy /y requirements.txt "%VENV%\requisitos_instalados.txt" >nul
+)
+rem Si la aplicacion pide componentes nuevos, se instalan una sola vez
+fc /b requirements.txt "%VENV%\requisitos_instalados.txt" >nul 2>nul
+if errorlevel 1 (
+  echo Instalando componentes nuevos de la aplicacion. Esto tarda unos minutos y necesita internet...
+  "%VENV%\Scripts\python.exe" -m pip install -r requirements.txt
+  if not errorlevel 1 copy /y requirements.txt "%VENV%\requisitos_instalados.txt" >nul
 )
 echo.
 "%VENV%\Scripts\python.exe" app.py
