@@ -1840,3 +1840,40 @@ def test_leer_cotizacion_foto(env):
     assert r.status_code == 200, r.json
     ln = r.json["lines"]
     assert ln and ln[0]["unit_price"] == 40 and ln[0]["material_id"] == m["id"]
+
+
+def test_cotizacion_con_clave_antes_de_cantidad_y_alta_de_material(env):
+    """Formato tipo Kombitec: clave SAP antes de la cantidad, precios con «MXP», folio como «Pedido No.»
+    y descripción que sigue en el renglón de abajo. El material no existe y se da de alta desde la cotización."""
+    pytest.importorskip("pdfplumber")
+    comp = env["client"]("compras1")
+    sup = env["sql"]("SELECT id, name FROM suppliers ORDER BY id LIMIT 1")[0]
+    filas = [[(sup["name"].upper(), 300), ("Pedido No.", 80), ("537600", 80)], [("COTIZACION", 300)],
+             [("CLAVE SAP", 60), ("CANT", 30), ("MODELO", 100), ("DESCRIPCION", 200), ("PRECIO UNITARIO", 80), ("IMPORTE", 80)],
+             [("07578", 60), ("2", 30), ("AD16B-22DS-W", 100), ("PILOTO BLANCO 22mm", 200), ("17.19 MXP", 80), ("34.38 MXP", 80)],
+             [("", 190), ("450V", 100)],
+             [("SUBTOTAL", 470), ("34.38 MXP", 80)], [("TOTAL:", 470), ("39.88 MXP", 80)]]
+    r = comp.post("/api/quotes/read", data={"file": (io.BytesIO(_pdf_simple(filas)), "537600.pdf")}, content_type="multipart/form-data")
+    assert r.status_code == 200, r.json
+    d = r.json
+    assert d["folio"] == "537600" and d["total"] == 39.88 and d["supplier"]["id"] == sup["id"]
+    assert len(d["lines"]) == 1
+    ln = d["lines"][0]
+    assert ln["qty"] == 2 and ln["unit_price"] == 17.19 and ln["amount"] == 34.38
+    assert "MXP" not in ln["description"] and "450V" in ln["description"] and ln["model"] == "AD16B-22DS-W"
+    # alta del material que no está en el catálogo: código provisional y marcado para validar
+    m = comp.post("/api/quotes/new-material", json={"description": ln["description"], "unit": "pza", "part_number": ln["model"]})
+    assert m.status_code == 201 and m.json["code"] == "COT-0001"
+    row = env["sql"]("SELECT unit, part_number, pending_validation FROM materials WHERE id=?", (m.json["id"],))[0]
+    assert row["unit"] == "PZA" and row["part_number"] == "AD16B-22DS-W" and row["pending_validation"] == "codigo"
+    assert comp.post("/api/quotes/new-material", json={"description": "OTRO"}).json["code"] == "COT-0002"
+    s = comp.post("/api/quotes/batch", json={"supplier_id": sup["id"], "ref": d["folio"], "file": d["file"],
+                                              "lines": [{"material_id": m.json["id"], "unit_price": ln["unit_price"], "qty": ln["qty"]}]})
+    assert s.status_code == 201
+    # al ponerle el código real de CONTPAQi deja de estar pendiente
+    adm = env["client"]("admin")
+    assert adm.put(f"/api/materials/{m.json['id']}", json={"code": "M2001"}).status_code == 200
+    assert env["sql"]("SELECT pending_validation FROM materials WHERE id=?", (m.json["id"],))[0]["pending_validation"] is None
+    assert env["client"]("almacen1").post("/api/quotes/new-material", json={"description": "X"}).status_code == 403
+    st = comp.get("/api/quotes/reader-status").json
+    assert st["pdf"] is True

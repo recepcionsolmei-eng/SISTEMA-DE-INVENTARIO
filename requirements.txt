@@ -3,6 +3,6 @@ openpyxl>=3.1
 segno>=1.6
 waitress>=3.0
 # Lector de cotizaciones (PDF y fotos)
-pdfplumber>=0.11
 pypdfium2>=4.0
+pdfplumber>=0.11
 rapidocr-onnxruntime>=1.3

@@ -869,7 +869,7 @@ def _m12(conn):
 
 
 # Datos provisionales: lista separada por comas de lo que falta validar («existencia», «costo», «ubicacion»).
-PENDING_FIELDS = {"existencia": "Existencia", "costo": "Costo", "ubicacion": "Ubicación"}
+PENDING_FIELDS = {"existencia": "Existencia", "costo": "Costo", "ubicacion": "Ubicación", "codigo": "Código CONTPAQi"}
 
 
 @migration(13, "Datos provisionales marcados como pendientes de validación, gastos históricos y avisos de Compras por usuario")

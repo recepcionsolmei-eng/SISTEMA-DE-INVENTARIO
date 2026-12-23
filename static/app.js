@@ -430,7 +430,7 @@ const AV = { disponible: ["Disponible", "ok"], en_minimo: ["En inventario mínim
 const avBadge = (m) => { if (m.inventoriable === 0) return `<span class="badge">No inventariable</span>`; const a = AV[m.availability] || AV.disponible; return `<span class="badge ${a[1]}">${a[0]}</span>`; };
 const qty = (v, u) => `${num(v)} <span class="small muted">${esc(u || "")}</span>`;
 // Datos provisionales (existencia, costo o ubicación capturados de forma temporal)
-const PEND = { existencia: "Existencia", costo: "Costo", ubicacion: "Ubicación" };
+const PEND = { existencia: "Existencia", costo: "Costo", ubicacion: "Ubicación", codigo: "Código CONTPAQi" };
 const pendBadge = (list) => (list && list.length ? ` <span class="badge warn" title="Dato provisional: ${esc(list.map((k) => PEND[k] || k).join(", "))} pendiente de validar">Por validar</span>` : "");
 
 // Lector de QR o código de barras con la cámara (si el navegador lo permite)
@@ -934,7 +934,7 @@ route(/^\/catalogo$/, async (main, _m, p) => {
       ${sel("category", "Categoría", S.meta.categories.map((c) => [c.id, c.name]), p.category, "Todas")}${sel("unit", "Unidad de medida", names("unidades"), p.unit, "Todas")}${sel("product_type", "Tipo de producto", names("tipos_producto"), p.product_type)}
       ${sel("condition", "Estado físico", names("estados_fisicos"), p.condition)}${sel("status", "Estatus de disponibilidad", [...Object.entries(AV).map(([k, v]) => [k, v[0]]), ["minimo", "En mínimo o por debajo"], ["sin_ubicar", "Con existencia sin ubicar"]], p.status)}
       ${sel("inventoriable", "Control de existencias", [["1", "Inventariables"], ["0", "No inventariables"]], p.inventoriable)}
-      ${sel("pending", "Datos provisionales", [["1", "Pendientes de validación"], ["existencia", "Existencia por validar"], ["costo", "Costo por validar"], ["ubicacion", "Ubicación por validar"]], p.pending)}
+      ${sel("pending", "Datos provisionales", [["1", "Pendientes de validación"], ["existencia", "Existencia por validar"], ["costo", "Costo por validar"], ["ubicacion", "Ubicación por validar"], ["codigo", "Código CONTPAQi por validar"]], p.pending)}
       ${sel("rack", "Rack", uniq(locs.map((l) => l.rack)).map((v) => [v, "Rack " + v]), p.rack)}${sel("section", "Sección", uniq(locs.map((l) => l.section)).map((v) => [v, v]), p.section, "Todas")}
       ${sel("box", "Número de caja", uniq(locs.map((l) => l.box)).sort((a, b) => a - b).map((v) => [v, v]), p.box, "Todas")}${txt("location", "Código de ubicación", p.location, "R3-A2")}
       </div><div class="row mt"><a class="btn ghost" href="#/catalogo">Limpiar filtros</a><b id="cnt" aria-live="polite"></b></div></form><div id="tbl">${loading()}</div>`;
@@ -1981,7 +1981,8 @@ async function quoteReader({ supplier } = {}) {
   const METHOD = { pdf: "PDF con texto", ocr: "Foto o escaneo (lectura de imagen)" };
   const rowHTML = (l, i) => `<tr data-r="${i}">
       <td class="small muted" style="max-width:190px;word-break:break-word">${esc(l.text || "")}</td>
-      <td style="min-width:260px"><div class="qr-mat"></div>${(l.candidates || []).length > 1 ? `<div class="small muted mt">Otras opciones: ${l.candidates.slice(1).map((c, k) => `<a href="#" data-c="${k + 1}">${esc(c.label)}</a>`).join(" · ")}</div>` : ""}</td>
+      <td style="min-width:260px"><div class="qr-mat"></div>${(l.candidates || []).filter((c) => c.id !== l.material_id && c.score >= 0.45).length ? `<div class="small muted mt">Parecidos en el catálogo: ${l.candidates.map((c, k) => (c.id === l.material_id || c.score < 0.45 ? "" : `<a href="#" data-c="${k}">${esc(c.label)}</a>`)).filter(Boolean).join(" · ")}</div>` : ""}
+        <div class="small mt"><a href="#" class="qr-new">+ No está en el catálogo: dar de alta</a></div></td>
       <td><input class="qr-q" type="number" min="0" step="any" value="${l.qty ?? ""}" style="width:90px" aria-label="Cantidad"></td>
       <td class="small">${esc(l.unit || "")}</td>
       <td><input class="qr-p" type="number" min="0" step="any" value="${l.unit_price ?? ""}" style="width:110px" aria-label="Precio unitario"></td>
@@ -1998,6 +1999,10 @@ async function quoteReader({ supplier } = {}) {
       { label: "Guardar y crear orden de compra", cls: "primary", run: (ov) => save(ov, true) }],
     onOpen: (ov) => {
       $(".modal", ov).style.width = "min(1240px, 100%)";
+      api("/api/quotes/reader-status").then((st) => {
+        const miss = [!st.pdf && "PDF", !st.foto && "fotos", st.pdf && st.foto && !st.escaneo && "PDF escaneados"].filter(Boolean);
+        if (miss.length) $("#qr1", ov).insertAdjacentHTML("afterbegin", `<div class="alert warn">Falta instalar el lector de ${esc(miss.join(" y "))} en la computadora donde corre la aplicación. Cierra la ventana negra de la aplicación y vuelve a abrir <b>iniciar.bat</b> con internet; tarda unos minutos la primera vez.</div>`);
+      }).catch(() => {});
       $$("footer .btn", ov).slice(1).forEach((b) => (b.hidden = true));
       $("#qr_go", ov).onclick = () => run($("#qr_go", ov), async () => {
         const f = $("#qr_f", ov).files[0]; if (!f) throw new Error("Elige el archivo de la cotización.");
@@ -2027,6 +2032,26 @@ async function quoteReader({ supplier } = {}) {
       const inp = materialPicker($(".qr-mat", tr), { onPick: (m) => { l.material_id = m.id; l.unit = l.unit || m.unit; mark(tr, l); } });
       if (l.material_label) inp.value = l.material_label;
       $$("[data-c]", tr).forEach((a) => (a.onclick = (e) => { e.preventDefault(); const c = l.candidates[+a.dataset.c]; l.material_id = c.id; inp.value = c.label; l.touched = true; mark(tr, l); }));
+      $(".qr-new", tr).onclick = async (e) => {
+        e.preventDefault();
+        const m = await modal({
+          title: "Dar de alta material nuevo",
+          body: `<p class="muted">El material se crea con los datos de la cotización y queda marcado como <b>Código CONTPAQi pendiente de validación</b>, para que después le pongas el código real.</p>
+            <div class="form-grid mt"><div class="field full"><label for="nm_d">Descripción *</label><input id="nm_d" type="text" value="${esc(l.description || "")}"></div>
+            <div class="field"><label for="nm_u">Unidad *</label><input id="nm_u" type="text" value="${esc(l.unit || "PZA")}"></div>
+            <div class="field"><label for="nm_p">Modelo o número de parte</label><input id="nm_p" type="text" value="${esc(l.model || "")}"></div>
+            <div class="field"><label for="nm_c">Código</label><input id="nm_c" type="text" placeholder="Vacío: se asigna COT-0001, COT-0002…"><span class="hint">Si ya lo diste de alta en CONTPAQi, escribe ese código.</span></div>
+            <div class="field"><label for="nm_cat">Categoría</label><select id="nm_cat">${opts(S.meta.categories || [], "", { blank: "Sin categoría" })}</select></div></div>`,
+          actions: [{ label: "Cancelar" }, { label: "Dar de alta", cls: "primary", run: (ov2) => post("/api/quotes/new-material", {
+            description: $("#nm_d", ov2).value, unit: $("#nm_u", ov2).value, part_number: $("#nm_p", ov2).value,
+            code: $("#nm_c", ov2).value, category_id: $("#nm_cat", ov2).value || null }) }],
+        });
+        if (!m || m === true) return;
+        l.material_id = m.id; l.unit = m.unit; inp.value = m.label; l.touched = true;
+        $("td:nth-child(4)", tr).textContent = m.unit;
+        toast(`Material ${m.code} dado de alta.`, "ok");
+        mark(tr, l);
+      };
       inp.addEventListener("input", () => { l.material_id = null; mark(tr, l); });
       $(".qr-q", tr).oninput = $(".qr-p", tr).oninput = () => { l.touched = true; mark(tr, l); };
       $(".qr-x", tr).onclick = () => { l.removed = true; tr.remove(); total(); };

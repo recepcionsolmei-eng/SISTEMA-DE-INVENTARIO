@@ -722,6 +722,8 @@ def create_app(db_file=None):
                 raise ApiError("Solo se marca como no inventariable un material sin existencia.")
         sets = ", ".join(f"{k}=?" for k in d)
         c.execute(f"UPDATE materials SET {sets}, updated_at=? WHERE id=?", (*d.values(), now_ts(), mid))
+        if "code" in d and not d["code"].startswith("COT-"):
+            clear_pending("materials", mid, "codigo")  # ya tiene el código real de CONTPAQi
         log("edicion_material", "material", mid, ", ".join(f"{k}={v}" for k, v in d.items()))
         check_min_alert(mid)
         c.commit()
@@ -3104,6 +3106,43 @@ def create_app(db_file=None):
         log("leer_cotizacion", "cotizacion", None, f"{f.filename} · {len(res['lines'])} partidas · {res['method']}")
         c.commit()
         return jsonify(res)
+
+    @app.get("/api/quotes/reader-status")
+    @login_required(PURCHASE_ROLES)
+    def quote_reader_status():
+        import cotizador
+        return jsonify(cotizador.status())
+
+    @app.post("/api/quotes/new-material")
+    @login_required(PURCHASE_ROLES)
+    def quote_new_material():
+        """Alta rápida de un material que viene en una cotización y no existe en el catálogo.
+        Queda marcado «Código CONTPAQi pendiente de validación» hasta que se capture el código real."""
+        d = body()
+        c = conn()
+        desc = " ".join(str(d.get("description") or "").split()).upper()
+        unit = (d.get("unit") or "").strip().upper() or "PZA"
+        if not desc:
+            raise ApiError("La descripción es obligatoria.")
+        code = (d.get("code") or "").strip().upper()
+        if code:
+            if c.execute("SELECT 1 FROM materials WHERE code=?", (code,)).fetchone():
+                raise ApiError("Ya existe un material con ese código.", 409)
+        else:
+            n = 0
+            for (cd,) in c.execute("SELECT code FROM materials WHERE code LIKE 'COT-%'"):
+                m = re.fullmatch(r"COT-(\d+)", cd or "")
+                if m:
+                    n = max(n, int(m.group(1)))
+            code = f"COT-{n + 1:04d}"
+        cat = d.get("category_id") or None
+        c.execute("INSERT INTO materials(code, description, unit, category_id, part_number, notes, pending_validation) "
+                  "VALUES (?,?,?,?,?,?,?)", (code, desc, unit, cat, (d.get("part_number") or "").strip() or None,
+                                              "Alta desde cotización: validar el código con CONTPAQi.", "codigo"))
+        mid = c.execute("SELECT last_insert_rowid()").fetchone()[0]
+        log("alta_material", "material", mid, f"{code} · desde cotización")
+        c.commit()
+        return jsonify({"id": mid, "code": code, "description": desc, "unit": unit, "label": f"{code} · {desc}"}), 201
 
     @app.get("/api/quotes/file/<name>")
     @login_required(COST_ROLES | PURCHASE_ROLES)
